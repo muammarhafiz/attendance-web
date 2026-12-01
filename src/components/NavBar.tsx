@@ -5,14 +5,14 @@ import React from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname } from 'next/navigation';
 import { supabase } from '@/lib/supabaseClient';
 
 type NavChild = { href: string; label: string; match?: string; badge?: number };
 type NavItem = { href?: string; label: string; match?: string; badge?: number; icon: IconName; children?: NavChild[] };
 type NavGroup = { label: string; items: NavItem[] };
 type NotifItem = { type: string; id: string; who: string; detail: string; when: string; href: string };
-const NOTIF_ICON: Record<string, string> = { offday: '🌴', halfday: '🕧', advance: '💵', mc: '📄', po: '📦', pinv: '📥', pinv_created: '✅', not_checkin: '⏰', stuckcar: '🚗', debt: '🧾', lowstock: '📉', bnpl_payout: '💳', probation_review: '🎓', job_done: '⚙️', po_created: '📦', owner_digest: '🌙', robot_health: '🤖', sales_unmapped: '👤', bnpl_premature: '⚠️', tyre_miscoded: '🛞',
+const NOTIF_ICON: Record<string, string> = { offday: '🌴', halfday: '🕧', advance: '💵', mc: '📄', po: '📦', pinv: '📥', pinv_created: '✅', not_checkin: '⏰', stuckcar: '🚗', debt: '🧾', lowstock: '📉', bnpl_payout: '💳', probation_review: '🎓', job_done: '⚙️', po_created: '📦', owner_digest: '🌙', robot_health: '🤖', sales_unmapped: '👤', bnpl_premature: '⚠️', tyre_miscoded: '🛞', invdrift: '🧩',
   // staff-facing outcomes (their own request was decided)
   offday_result: '🌴', halfday_result: '🕧', mc_result: '📄', advance_result: '💵',
   // holiday reminders (owner/office/manager)
@@ -21,7 +21,7 @@ const NOTIF_ICON: Record<string, string> = { offday: '🌴', halfday: '🕧', ad
   mc_cert: '📄', doc_needed: '📎',
   // owner: a staff member uploaded a document (MC cert / off-day proof / requested doc)
   proof_offday: '📎', proof_mc: '📎', proof_doc: '📎' };
-const NOTIF_LABEL: Record<string, string> = { offday: 'off-day request', halfday: 'half-day request', advance: 'advance request', mc: 'MC', po: 'purchase order', pinv: 'purchase invoice', pinv_created: 'created in Niagawan ✓', not_checkin: 'attendance', stuckcar: 'in shop > 3 days', debt: 'newly overdue', lowstock: 'to restock', bnpl_payout: 'new payout', probation_review: 'trial review', job_done: 'finished', po_created: 'purchase order', owner_digest: 'end-of-day summary', robot_health: 'import problem', sales_unmapped: 'new salesperson', bnpl_premature: 'paid, no payout', tyre_miscoded: 'tyre booked wrong',
+const NOTIF_LABEL: Record<string, string> = { offday: 'off-day request', halfday: 'half-day request', advance: 'advance request', mc: 'MC', po: 'purchase order', pinv: 'purchase invoice', pinv_created: 'created in Niagawan ✓', not_checkin: 'attendance', stuckcar: 'in shop > 3 days', debt: 'newly overdue', lowstock: 'to restock', bnpl_payout: 'new payout', probation_review: 'trial review', job_done: 'finished', po_created: 'purchase order', owner_digest: 'end-of-day summary', robot_health: 'import problem', sales_unmapped: 'new salesperson', bnpl_premature: 'paid, no payout', tyre_miscoded: 'tyre booked wrong', invdrift: 'inventory out of sync',
   offday_result: 'off-day request', halfday_result: 'half-day request', mc_result: 'MC', advance_result: 'advance',
   holiday_decide: 'public holiday', holiday_load: 'to load',
   mc_cert: 'to upload', doc_needed: 'to upload',
@@ -78,7 +78,6 @@ function Badge({ n, className = 'ml-auto' }: { n?: number; className?: string })
 
 export default function NavBar() {
   const pathname = usePathname();
-  const router = useRouter();
   const [email, setEmail] = useState<string | null>(null);
   const [canBoard, setCanBoard] = useState<boolean>(false); // can open the Workshop board
   const [access, setAccess] = useState<Record<string, boolean>>({}); // per-feature flags from my_access()
@@ -286,7 +285,6 @@ export default function NavBar() {
       return !v;
     });
   };
-  const goTo = (href: string) => { setBellOpen(false); router.push(href); };
   const unseen = items.filter((i) => !seenAt || i.when > seenAt).length;
   const pendingTotal = counts.mc + counts.offday + counts.halfday + counts.advance + counts.po + counts.pinv + counts.pinv_created;
 
@@ -543,14 +541,14 @@ export default function NavBar() {
                   return (
                     <div key={i.type + i.id} className="border-b border-line px-3 py-2">
                       <div className="flex items-start gap-2">
-                        <button onClick={() => goTo(i.href)} className="flex min-w-0 flex-1 items-start gap-2 text-left hover:opacity-80">
+                        <Link href={i.href || '/'} prefetch={false} onClick={() => setBellOpen(false)} className="flex min-w-0 flex-1 items-start gap-2 text-left hover:opacity-80">
                           <span className="mt-0.5 text-base leading-none">{NOTIF_ICON[i.type] ?? '🔔'}</span>
                           <span className="min-w-0 flex-1">
-                            <span className="block text-sm text-ink"><span className="font-medium">{i.who}</span> · {NOTIF_LABEL[i.type] ?? i.type}</span>
-                            <span className="block truncate text-xs text-ink-3">{i.detail}</span>
+                            <span className="block break-words text-sm text-ink"><span className="font-medium">{i.who}</span> · {NOTIF_LABEL[i.type] ?? i.type}</span>
+                            <span className="block break-words text-xs text-ink-3">{i.detail}</span>
                             <span className="mt-0.5 block text-[11px] text-ink-3">{fmtWhen(i.when)}</span>
                           </span>
-                        </button>
+                        </Link>
                         <button onClick={() => dismiss(i)} aria-label="Dismiss" className="shrink-0 leading-none text-ink-3 hover:text-ink">✕</button>
                       </div>
                       {canAct && (
