@@ -40,6 +40,9 @@ type Item = {
   amount: number;
   category: string;
   will_create: boolean;
+  // Owner explicitly chose "create new" (vs automatic: no catalog match yet). Only a confirmed create is
+  // honoured over a catalog match; an automatic one re-matches once the product reaches the synced list.
+  create_confirmed: boolean;
   sku_id: string | null;       // owner's chosen Niagawan product (authoritative at create time)
   sold_status: string | null;
   sold_on: string | null;
@@ -144,6 +147,7 @@ export default function ReviewInvoicePage() {
         amount: Number(r.amount) || 0,
         category: String(r.category ?? '') || 'SPARE PARTS ITEM',
         will_create: Boolean(r.will_create),
+        create_confirmed: Boolean(r.create_confirmed),
         sku_id: (r.sku_id as string) ?? null,
         sold_status: (r.sold_status as string) ?? null,
         sold_on: (r.sold_on as string) ?? null,
@@ -237,7 +241,9 @@ export default function ReviewInvoicePage() {
   const resolutionFor = useCallback((it: Item): Res => {
     const cands = candsFor(it);
     if (it.sku_id) return { kind: 'link', sku: it.sku_id, auto: false };
-    if (it.will_create) return { kind: 'create', auto: false };
+    // A stored create counts as the owner's choice only when confirmed. An unconfirmed one (saved while there
+    // was no match yet) falls through, so the line links by itself once the product is in the synced list.
+    if (it.will_create && it.create_confirmed) return { kind: 'create', auto: false };
     if (cands.length === 1) return { kind: 'link', sku: cands[0].sku, auto: true };
     if (cands.length === 0) return { kind: 'create', auto: true };
     return { kind: 'unresolved' };
@@ -287,7 +293,7 @@ export default function ReviewInvoicePage() {
   // catalog AND a refresh would genuinely token-link it (refreshLinkable). Defaulting to create-new
   // here risks a duplicate; one refresh fixes it. (Suppressed once linked / create-new chosen.)
   const staleLines = useMemo(
-    () => (candsLoaded ? items.filter((it) => it.in_niagawan === true && !it.sku_id && !it.will_create && candsFor(it).length === 0 && refreshLinkable(it)).map((it) => it.line_no) : []),
+    () => (candsLoaded ? items.filter((it) => it.in_niagawan === true && !it.sku_id && !(it.will_create && it.create_confirmed) && candsFor(it).length === 0 && refreshLinkable(it)).map((it) => it.line_no) : []),
     [items, candsFor, refreshLinkable, candsLoaded]);
 
   const computedTotal = useMemo(() => round2(items.reduce((s, it) => s + lineAmount(it.qty, it.unit_price, it.discount), 0)), [items]);
@@ -341,7 +347,7 @@ export default function ReviewInvoicePage() {
   const setItem = (idx: number, patch: Partial<Item>) => {
     setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
   };
-  const addRow = () => setItems((prev) => [...prev, { line_no: prev.length + 1, item_code: '', codes: [], description: '', qty: 1, unit_price: 0, discount: 0, amount: 0, category: 'SPARE PARTS ITEM', will_create: true, sku_id: null, sold_status: null, sold_on: null, in_niagawan: null, niagawan_category: null, niagawan_matches: null, code_verified: null, invoice_unit_price: 0, price_source: 'invoice' }]);
+  const addRow = () => setItems((prev) => [...prev, { line_no: prev.length + 1, item_code: '', codes: [], description: '', qty: 1, unit_price: 0, discount: 0, amount: 0, category: 'SPARE PARTS ITEM', will_create: true, create_confirmed: false, sku_id: null, sold_status: null, sold_on: null, in_niagawan: null, niagawan_category: null, niagawan_matches: null, code_verified: null, invoice_unit_price: 0, price_source: 'invoice' }]);
   const removeRow = (idx: number) => setItems((prev) => prev.filter((_, i) => i !== idx).map((it, i) => ({ ...it, line_no: i + 1 })));
 
   // Token-ranked search of the full catalog: split into words, fetch products matching any word,
@@ -369,7 +375,7 @@ export default function ReviewInvoicePage() {
   const openPicker = (idx: number, it: Item) => { setPickerLine(idx); setPresults([]); searchProducts(it.description || it.item_code || ''); };
   const pickProduct = (idx: number, p: NiagawanMatch) => {
     setPicked((prev) => ({ ...prev, [p.sku]: p }));
-    setItem(idx, { sku_id: p.sku, will_create: false });
+    setItem(idx, { sku_id: p.sku, will_create: false, create_confirmed: false });
     setPickerLine(null); setPq(''); setPresults([]);
   };
 
@@ -420,6 +426,8 @@ export default function ReviewInvoicePage() {
             sold_on: it.sold_on,
             sku_id: res.kind === 'link' ? res.sku : null,
             will_create: res.kind === 'create',
+            // Only an explicit owner choice is stored as confirmed — an automatic create stays open to re-matching.
+            create_confirmed: res.kind === 'create' && !res.auto,
           };
         });
         const { error: iErr } = await supabase.from('pinv_item').insert(rows);
@@ -787,7 +795,7 @@ export default function ReviewInvoicePage() {
                         // Editing the code invalidates the signals tied to the OLD code: clear
                         // in_niagawan/niagawan_matches (so the stale-catalog warning can't make a false
                         // claim) and sold_status/sold_on (the billed-match was for the old code).
-                        setItem(idx, { item_code: v, codes: v.trim() ? [v.trim()] : [], code_verified: null, sku_id: null, will_create: false, in_niagawan: null, niagawan_matches: null, sold_status: null, sold_on: null });
+                        setItem(idx, { item_code: v, codes: v.trim() ? [v.trim()] : [], code_verified: null, sku_id: null, will_create: false, create_confirmed: false, in_niagawan: null, niagawan_matches: null, sold_status: null, sold_on: null });
                       }}
                       className={`w-36 rounded-lg border px-1.5 py-1 font-mono text-xs disabled:bg-transparent ${it.code_verified === false ? 'border-rose-400 bg-bad-soft' : 'border-line disabled:border-transparent'}`} />
                     {it.code_verified === false && (
@@ -882,7 +890,7 @@ export default function ReviewInvoicePage() {
                         return (
                           <div className="flex flex-col gap-1">
                             <span className="text-[10px] font-medium uppercase tracking-wide text-warn">create new product</span>
-                            {it.in_niagawan === true && !it.sku_id && !it.will_create && cands.length === 0 && refreshLinkable(it) && (
+                            {it.in_niagawan === true && !it.sku_id && !(it.will_create && it.create_confirmed) && cands.length === 0 && refreshLinkable(it) && (
                               <span className="max-w-[11rem] text-[10px] font-medium leading-tight text-warn" title="This code exists in Niagawan but isn't in the synced product list yet. Press “Refresh product list” up top to link it instead of creating a duplicate.">
                                 ⚠ in Niagawan, not in synced list — Refresh ↑
                               </span>
@@ -894,7 +902,7 @@ export default function ReviewInvoicePage() {
                             </select>
                             {!locked && <button onClick={() => openPicker(idx, it)} className="text-left text-[10px] font-medium text-accent underline">or choose from existing items</button>}
                             {cands.length > 0 && !locked && (
-                              <button onClick={() => setItem(idx, { will_create: false, sku_id: cands.length === 1 ? cands[0].sku : null })}
+                              <button onClick={() => setItem(idx, { will_create: false, create_confirmed: false, sku_id: cands.length === 1 ? cands[0].sku : null })}
                                 className="text-left text-[10px] text-accent underline">{cands.length} code match{cands.length > 1 ? 'es' : ''} — link</button>
                             )}
                           </div>
@@ -910,7 +918,7 @@ export default function ReviewInvoicePage() {
                             {!locked && (
                               <div className="flex flex-wrap gap-2">
                                 <button onClick={() => openPicker(idx, it)} className="text-[10px] text-accent underline">change / search</button>
-                                <button onClick={() => setItem(idx, { will_create: true, sku_id: null })} className="text-[10px] text-accent underline">create new instead</button>
+                                <button onClick={() => setItem(idx, { will_create: true, create_confirmed: true, sku_id: null })} className="text-[10px] text-accent underline">create new instead</button>
                               </div>
                             )}
                           </div>
@@ -919,7 +927,7 @@ export default function ReviewInvoicePage() {
                       // Unresolved: several products share this code — the owner must choose one.
                       return (
                         <div className="flex flex-col gap-1">
-                          <select disabled={locked} value="" onChange={(e) => { if (e.target.value) setItem(idx, { sku_id: e.target.value, will_create: false }); }}
+                          <select disabled={locked} value="" onChange={(e) => { if (e.target.value) setItem(idx, { sku_id: e.target.value, will_create: false, create_confirmed: false }); }}
                             className="w-64 rounded-lg border border-rose-400 bg-bad-soft px-1.5 py-1 text-xs font-medium disabled:bg-transparent"
                             title="Several products share this code — choose which one this stock belongs to">
                             <option value="">⚠ {cands.length} products share this code — choose…</option>
@@ -928,7 +936,7 @@ export default function ReviewInvoicePage() {
                           {!locked && (
                             <div className="flex flex-wrap gap-2">
                               <button onClick={() => openPicker(idx, it)} className="text-[10px] text-accent underline">search all items</button>
-                              <button onClick={() => setItem(idx, { will_create: true, sku_id: null })} className="text-[10px] text-accent underline">none — create new</button>
+                              <button onClick={() => setItem(idx, { will_create: true, create_confirmed: true, sku_id: null })} className="text-[10px] text-accent underline">none — create new</button>
                             </div>
                           )}
                         </div>
