@@ -121,7 +121,9 @@ export async function POST(req: Request) {
       title: LABEL[it.type] ?? 'Zordaq alert',
       body: `${it.who} · ${it.detail}`,
       url: base + (it.href || '/'),
-      tag: `${it.type}:${it.id}`,
+      // Decision pushes get a per-decision tag: "Proof pending" then "Approved ✓" for the same request must
+      // both alert (a same-tag replacement shows silently on Android since sw.js doesn't set renotify).
+      tag: RESULT_TYPES.has(it.type) ? `${it.type}:${it.id}:${it.when}` : `${it.type}:${it.id}`,
       icon: '/icon.png',
     });
     const results = await Promise.all(targetSubs.map((sub) => sendToSubscription(sub, payload)));
