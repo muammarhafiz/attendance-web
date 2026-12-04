@@ -299,9 +299,11 @@ export default function ReviewInvoicePage() {
   const computedTotal = useMemo(() => round2(items.reduce((s, it) => s + lineAmount(it.qty, it.unit_price, it.discount), 0)), [items]);
   // When the owner books a line BELOW the invoice price (corrected supplier over-charge), that gap is a
   // known, acknowledged variance — it's what lets the booked total reconcile back to the PDF total.
+  // Only a gap DOWNWARD counts: booking above what the supplier charged is never an over-charge
+  // correction, so it must not reconcile (and can't cancel another line's real variance).
   const acknowledgedVariance = useMemo(() => round2(items.reduce((s, it) =>
     (it.price_source === 'previous' || it.price_source === 'manual')
-      ? s + (lineAmount(it.qty, it.invoice_unit_price, it.discount) - lineAmount(it.qty, it.unit_price, it.discount))
+      ? s + Math.max(0, lineAmount(it.qty, it.invoice_unit_price, it.discount) - lineAmount(it.qty, it.unit_price, it.discount))
       : s, 0)), [items]);
   const reconciledTotal = round2(computedTotal + acknowledgedVariance);
   const totalMismatch = head?.total != null && Math.abs(round2(head.total) - reconciledTotal) > 0.01;
@@ -325,6 +327,15 @@ export default function ReviewInvoicePage() {
   const unAckBigDriftLines = useMemo(
     () => (candsLoaded ? items.filter((it) => { const d = priceDrift(it); return !!d?.big && it.price_source === 'invoice'; }).map((it) => it.line_no) : []),
     [items, priceDrift, candsLoaded]);
+  // Lines whose price was typed away from the invoice price without saying why (see the price cell).
+  // A row with no printed price (hand-added, invoice_unit_price 0) has nothing to differ from.
+  const changedPriceLines = useMemo(
+    () => items.filter((it) => (it.price_source === 'invoice' || it.price_source === 'kept') && it.invoice_unit_price > 0 && Math.abs(it.unit_price - it.invoice_unit_price) > 0.005).map((it) => it.line_no),
+    [items]);
+  // Overridden lines booked ABOVE the invoice price (their gap is not counted as variance, see above).
+  const bookedAboveLines = useMemo(
+    () => items.filter((it) => (it.price_source === 'previous' || it.price_source === 'manual') && it.unit_price - it.invoice_unit_price > 0.005).map((it) => it.line_no),
+    [items]);
   // Everything that must be ironed out before Approve. Approve stays blocked while this is non-empty.
   // Objective, always-fixable errors only — the possible-duplicate and stale-catalog notices stay
   // advisory (legitimately overridable, and both are backstopped by the NAS create step).
@@ -336,13 +347,13 @@ export default function ReviewInvoicePage() {
     if (!head?.ref_no?.trim()) b.push('Enter the supplier invoice ref# (the duplicate guard needs it).');
     if (!head?.invoice_date) b.push('Set the invoice date.');
     if (head?.total == null) b.push('Enter the invoice total (from the PDF) so the line items can be reconciled.');
-    else if (totalMismatch) b.push(`Line items ${rm(reconciledTotal)}${acknowledgedVariance > 0.009 ? ' (incl. acknowledged price variance)' : ''} don't match the PDF total ${rm(head.total)} — fix a quantity, price, or a missing/extra line until they match (or correct the total field if the PDF itself differs).`);
-    if (candsLoaded && unAckBigDriftLines.length) b.push(`Line${unAckBigDriftLines.length === 1 ? '' : 's'} ${unAckBigDriftLines.join(', ')}: the price is very different from the last purchase — choose Keep invoice price / Use last cost / Set manually before approving (this is what updates Niagawan's cost).`);
+    else if (totalMismatch) b.push(`Line items ${rm(reconciledTotal)}${acknowledgedVariance > 0.009 ? ' (incl. acknowledged price variance)' : ''} don't match the PDF total ${rm(head.total)} — fix a quantity, price, or a missing/extra line until they match (or correct the total field if the PDF itself differs).${changedPriceLines.length ? ` If you changed a price on purpose (line${changedPriceLines.length === 1 ? '' : 's'} ${changedPriceLines.join(', ')}), answer “why changed?” under it.` : ''}${bookedAboveLines.length ? ` Line${bookedAboveLines.length === 1 ? '' : 's'} ${bookedAboveLines.join(', ')} ${bookedAboveLines.length === 1 ? 'is' : 'are'} booked ABOVE the invoice price — that's not an over-charge correction; check the price or click “keep”.` : ''}`);
+    if (candsLoaded && unAckBigDriftLines.length) b.push(`Line${unAckBigDriftLines.length === 1 ? '' : 's'} ${unAckBigDriftLines.join(', ')}: the price is very different from the last purchase — check it on the line (Keep invoice price / Use last cost / Set manually) before approving (this is what updates Niagawan's cost).`);
     if (candsLoaded && unresolvedLines.length) b.push(`Line${unresolvedLines.length === 1 ? '' : 's'} ${unresolvedLines.join(', ')}: the code matches several products — pick the right one (or “create new”).`);
     if (codelessLines.length) b.push(`Line${codelessLines.length === 1 ? '' : 's'} ${codelessLines.join(', ')}: add a code or link an existing product.`);
     if (codeUnverifiedLines.length) b.push(`Line${codeUnverifiedLines.length === 1 ? '' : 's'} ${codeUnverifiedLines.join(', ')}: the code isn’t in the PDF text (possible AI misread) — check it against the PDF, then click “✓ checked” on the line (or fix the code).`);
     return b;
-  }, [items, head?.supplier_name, head?.ref_no, head?.invoice_date, head?.total, totalMismatch, reconciledTotal, acknowledgedVariance, candsLoaded, unresolvedLines, unAckBigDriftLines, codelessLines, codeUnverifiedLines]);
+  }, [items, head?.supplier_name, head?.ref_no, head?.invoice_date, head?.total, totalMismatch, reconciledTotal, acknowledgedVariance, candsLoaded, unresolvedLines, unAckBigDriftLines, codelessLines, codeUnverifiedLines, changedPriceLines, bookedAboveLines]);
 
   const setItem = (idx: number, patch: Partial<Item>) => {
     setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
@@ -825,6 +836,47 @@ export default function ReviewInvoicePage() {
                       const d = priceDrift(it);
                       const cost = costFor(it);
                       const overriding = it.price_source === 'previous' || it.price_source === 'manual';
+                      // The owner typed a price that differs from the invoice's printed price, without saying why.
+                      // Either the supplier charged the wrong price (book the typed price; the gap is an acknowledged
+                      // variance so the PDF total still reconciles) or the invoice was read wrong (the typed price IS
+                      // the PDF price). Asked only while the total doesn't reconcile (if it does, the typed price
+                      // already IS the PDF price). Before this, a new item (no last cost) never showed any choice, so
+                      // a corrected over-charge left the total mismatched and Approve blocked with no way out.
+                      // "supplier price wrong" is offered only for a LOWER price that isn't wildly off the last
+                      // cost — a typo (18 for 180) must not be able to reconcile itself and overwrite the cost.
+                      const typedChange = (it.price_source === 'invoice' || it.price_source === 'kept') && it.invoice_unit_price > 0 && Math.abs(it.unit_price - it.invoice_unit_price) > 0.005;
+                      if (typedChange && !locked && totalMismatch) {
+                        const gap = round2(lineAmount(it.qty, it.invoice_unit_price, it.discount) - lineAmount(it.qty, it.unit_price, it.discount));
+                        const canBookLower = it.unit_price > 0 && it.unit_price < it.invoice_unit_price && !d?.big;
+                        return (
+                          <div className="mt-1 flex w-44 flex-col items-end gap-0.5 text-right">
+                            <span className="rounded bg-warn-soft px-1 py-0.5 text-[10px] font-medium text-warn">invoice says {rm(it.invoice_unit_price)} — why changed?</span>
+                            {d && (
+                              <span className={`rounded px-1 py-0.5 text-[10px] font-medium ${d.big ? 'bg-bad-soft text-bad' : 'bg-warn-soft text-warn'}`}
+                                title={`Last purchase cost in Niagawan was ${rm(d.cost)}. You typed ${rm(d.booked)}. Approving overwrites the stored cost.`}>
+                                ⚠ last cost {rm(d.cost)} · {d.ratio >= 1 ? d.ratio.toFixed(1) + '×' : (d.ratio * 100).toFixed(0) + '%'}{d.big ? ' — check the price' : ''}
+                              </span>
+                            )}
+                            {canBookLower && (
+                              <button type="button" onClick={() => setItem(idx, { price_source: 'manual' })}
+                                className="rounded border border-accent px-1 text-[10px] text-accent hover:bg-ink/5"
+                                title={`The supplier charged ${rm(it.invoice_unit_price)} by mistake. Book ${rm(it.unit_price)} in Niagawan; the ${rm(gap)} difference is kept as an acknowledged supplier variance (claim it back), so the PDF total still reconciles.`}>
+                                supplier price wrong · book {rm(it.unit_price)}
+                              </button>
+                            )}
+                            <button type="button" onClick={() => setItem(idx, { invoice_unit_price: it.unit_price })}
+                              className="rounded border border-line px-1 text-[10px] text-ink-3 hover:bg-ink/5"
+                              title={`The PDF really shows ${rm(it.unit_price)} — the invoice was read wrong. Use it as the invoice price.`}>
+                              misread · PDF says {rm(it.unit_price)}
+                            </button>
+                            <button type="button" onClick={() => setItem(idx, { unit_price: it.invoice_unit_price })}
+                              className="rounded border border-line px-1 text-[10px] text-ink-3 hover:bg-ink/5"
+                              title="Typed by mistake — put the invoice price back.">
+                              undo · back to {rm(it.invoice_unit_price)}
+                            </button>
+                          </div>
+                        );
+                      }
                       if (!d && !overriding) return null;
                       return (
                         <div className="mt-1 flex w-40 flex-col items-end gap-0.5 text-right">
@@ -834,8 +886,8 @@ export default function ReviewInvoicePage() {
                               ⚠ last cost {rm(d.cost)}{d.ratio >= 2 ? ` · ${d.ratio.toFixed(1)}×` : ''}
                             </span>
                           )}
-                          {overriding && cost != null && !d && (
-                            <span className="rounded bg-good-soft px-1 py-0.5 text-[10px] font-medium text-good" title={`Invoice price ${rm(it.invoice_unit_price)}; booking ${rm(netUnit(it.unit_price, it.discount))}.`}>
+                          {overriding && !d && (
+                            <span className={`rounded px-1 py-0.5 text-[10px] font-medium ${it.unit_price - it.invoice_unit_price > 0.005 ? 'bg-warn-soft text-warn' : 'bg-good-soft text-good'}`} title={`Invoice price ${rm(it.invoice_unit_price)}; booking ${rm(netUnit(it.unit_price, it.discount))}.`}>
                               booking {rm(netUnit(it.unit_price, it.discount))} · was {rm(it.invoice_unit_price)}
                             </span>
                           )}
