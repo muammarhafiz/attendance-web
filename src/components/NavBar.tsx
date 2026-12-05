@@ -312,6 +312,7 @@ export default function NavBar() {
       { label: 'Overview', items: [
         ...(access.owner ? [{ label: 'Dashboard', href: '/dashboard', icon: 'dashboard' } as NavItem] : []),
         ...(access.assistant ? [{ label: 'Assistant', href: '/assistant', icon: 'spark' } as NavItem] : []),
+        ...(access.owner ? [{ label: "Alita's login", href: '/alita-login', icon: 'settings' } as NavItem] : []),
       ] },
       { label: 'Shop', items: [
         ...(canBoard ? [{ label: 'Workshop', href: '/workshop', icon: 'wrench' } as NavItem] : []),
