@@ -68,7 +68,6 @@ export default function PayrollV3Page() {
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<string>('');
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
-  const [divisor, setDivisor] = useState<string>('26'); // unpaid-leave daily-rate divisor (26 or 25)
   const [deductUnpaidLeave, setDeductUnpaidLeave] = useState(false); // master switch: dock over-quota AL/MC days
   const [itemTypes, setItemTypes] = useState<{ code: string; name: string; kind: 'EARN' | 'DEDUCT' }[]>([]);
 
@@ -107,14 +106,12 @@ export default function PayrollV3Page() {
 
   useEffect(() => { if (isAdmin) refresh(); }, [isAdmin, refresh]);
 
-  // Global payroll settings: the unpaid-leave daily-rate divisor (default 26 = EA-1955 ordinary rate of
-  // pay) and the master switch for deducting over-quota annual-leave / MC days (default off).
+  // Global payroll setting: the master switch for deducting over-quota annual-leave / MC days (default off).
   useEffect(() => {
     if (!isAdmin) return;
-    supabase.schema('pay_v2').from('payroll_settings').select('key,value').in('key', ['unpaid_divisor', 'deduct_unpaid_leave'])
+    supabase.schema('pay_v2').from('payroll_settings').select('key,value').in('key', ['deduct_unpaid_leave'])
       .then(({ data }) => {
         const rows = (data as { key: string; value: string }[] | null) ?? [];
-        const div = rows.find((r) => r.key === 'unpaid_divisor')?.value; if (div) setDivisor(String(div));
         const dl = rows.find((r) => r.key === 'deduct_unpaid_leave')?.value;
         setDeductUnpaidLeave(['on', 'true', '1', 'yes'].includes(String(dl ?? '').toLowerCase()));
       });
@@ -140,15 +137,9 @@ export default function PayrollV3Page() {
   const lock = () => run('Lock', () => payRpc('lock_period', { p_year: year, p_month: month }));
   const unlock = () => run('Unlock', () => payRpc('unlock_period', { p_year: year, p_month: month }));
 
-  // Switch the unpaid-leave daily-rate divisor (26 = EA-1955 standard, or 25). Re-Generate to apply.
-  const setUnpaidDivisor = async (v: '26' | '25') => {
-    if (v === divisor) return;
-    setDivisor(v);
-    const { error } = await supabase.schema('pay_v2').from('payroll_settings')
-      .update({ value: v, updated_at: new Date().toISOString() }).eq('key', 'unpaid_divisor');
-    if (error) { setDivisor(divisor); setMsg({ kind: 'err', text: `Couldn't save: ${error.message}` }); }
-    else setMsg({ kind: 'ok', text: `Unpaid-leave daily rate set to monthly ÷ ${v}. Re-Generate the month to apply it.` });
-  };
+  // An unpaid day costs the monthly salary / calendar days in the month (Employment Act s.18A), from December
+  // 2026 on. Earlier months keep the / 26 already on their payslips. Mirrors pay_v2.absence_divisor().
+  const unpaidDivisor = year * 12 + month >= 2026 * 12 + 12 ? new Date(year, month, 0).getDate() : 26;
 
   // Master switch: whether payroll docks over-quota annual-leave / MC days. Off by default; nothing is
   // deducted until it is turned on and the month is re-Generated.
@@ -371,14 +362,10 @@ export default function PayrollV3Page() {
           Edit anyone via <b>Details</b>, then <b>Finalize</b> to produce payslip PDFs (and lock the month). Past payslips live under <b>Payroll Records</b>.
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
-          <span className="text-xs font-medium text-ink-2">Unpaid-leave daily rate</span>
-          {(['26', '25'] as const).map((d) => (
-            <button key={d} onClick={() => setUnpaidDivisor(d)} disabled={!!busy}
-              className={`rounded-md border px-2.5 py-1 text-xs font-semibold transition disabled:opacity-50 ${divisor === d ? 'border-btn bg-btn text-btn-ink' : 'border-line text-ink-2 hover:bg-ink/5'}`}>
-              ÷{d}
-            </button>
-          ))}
-          <span className="text-[11px] text-ink-3">monthly salary ÷ {divisor} per day{divisor === '26' ? ' · EA-1955 standard' : ''} · re-Generate to apply</span>
+          <span className="text-xs font-medium text-ink-2">Unpaid day</span>
+          <span className="text-[11px] text-ink-3">
+            monthly salary ÷ {unpaidDivisor} per day{unpaidDivisor !== 26 ? ' · calendar days in the month, as the Employment Act says' : ''}
+          </span>
         </div>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <span className="text-xs font-medium text-ink-2">Deduct over-quota leave</span>
@@ -390,7 +377,7 @@ export default function PayrollV3Page() {
           </button>
           <span className="text-[11px] text-ink-3">
             {deductUnpaidLeave
-              ? `ON — annual-leave / MC days beyond the yearly quota are docked (÷${divisor} per day). Re-Generate to apply.`
+              ? `ON — annual-leave / MC days beyond the yearly quota are docked (÷${unpaidDivisor} per day). Re-Generate to apply.`
               : 'OFF — over-quota leave is shown on Balances but not docked. Turn on when ready for real payroll.'}
           </span>
         </div>

@@ -393,7 +393,8 @@ export default function PayslipPage() {
     : `${lastDayOfMonth} ${MONTHS_FULL[month - 1] || ''} ${year}`;
 
   const base = asNum(sum?.base_wage);
-  const dailyRate = unpaidRate > 0 ? unpaidRate : base > 0 ? base / 26 : 0;
+  // No saved rate (typed by hand): calendar days of the month from December 2026 on, / 26 before that.
+  const dailyRate = unpaidRate > 0 ? unpaidRate : base > 0 ? base / (year * 12 + month >= 2026 * 12 + 12 ? lastDayOfMonth : 26) : 0;
   const daysUnpaid = dailyRate > 0 ? Math.round(unpaidFinal / dailyRate) : 0;
   const netWords = netInWords(displayNetPay);
 

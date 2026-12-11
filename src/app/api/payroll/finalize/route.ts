@@ -197,7 +197,7 @@ function payslipPdf(year: number, month: number, staff: any, summaryRow: Row, li
     const baseWage = toNum(summaryRow.base_wage);
     const unpaidLine = lines.find((l: any) => l.kind === 'DEDUCT' && String(l.code || '').toUpperCase() === 'UNPAID');
     // Part-month joiners/leavers have a pro-rated base, so use the absent-day rate saved with the deduction.
-    const unpaidRate = toNum(unpaidLine?.meta?.daily_rate) || baseWage / 26;
+    const unpaidRate = toNum(unpaidLine?.meta?.daily_rate) || baseWage / (year * 12 + month >= 2026 * 12 + 12 ? lastDay : 26);
     const daysUnpaid = unpaidRate > 0 && unpaidLine ? Math.round(toNum(unpaidLine.amount) / unpaidRate) : 0;
 
     // Part-time staff are paid by days worked over a 29th-of-prev-month..28th window (meta on the BASE item).
