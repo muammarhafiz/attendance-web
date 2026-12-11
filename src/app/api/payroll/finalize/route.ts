@@ -361,6 +361,21 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'This period is not OPEN (already finalized?)' }, { status: 400 });
     }
 
+    // Refresh base pay (a last working day or a part-timer's extra days may have come in since this month
+    // was generated) - but only the FIRST time a recent month is finalized. A re-opened or old month keeps
+    // the base pay already issued on its payslips.
+    const kl = new Date(Date.now() + 8 * 3600e3);
+    const recent = year * 12 + month >= kl.getUTCFullYear() * 12 + kl.getUTCMonth(); // last month or later
+    const { count: settled, error: settledErr } = await supabaseAdmin.schema('pay_v2').from('absent_settled')
+      .select('staff_email', { count: 'exact', head: true }).eq('year', year).eq('month', month);
+    if (settledErr) throw new Error('Could not check this month before finalizing: ' + settledErr.message);
+    if (recent && !settled) {
+      const { error: baseErr } = await supabaseAdmin
+        .schema('pay_v2')
+        .rpc('sync_base_items_respect_archive', { p_year: year, p_month: month });
+      if (baseErr) throw new Error('Could not refresh base pay before finalizing: ' + baseErr.message);
+    }
+
     // Refresh unpaid-leave deductions from the LATEST attendance before issuing payslips, so a
     // stale snapshot (attendance edited since the last "Generate") can never be finalized.
     // The period is still OPEN here, so the write is allowed; this recomputes UNPAID + statutories

@@ -24,7 +24,8 @@ export async function GET(req: Request) {
     if (!token) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     const sb = createClientServer(req);
     const { data: auth, error: aErr } = await sb.auth.getUser(token);
-    const email = auth?.user?.email;
+    // Exact match only: ilike would treat '_' and '%' in an email as wildcards.
+    const email = auth?.user?.email?.toLowerCase();
     if (aErr || !email) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
     const { searchParams } = new URL(req.url);
@@ -43,11 +44,11 @@ export async function GET(req: Request) {
 
     // The caller MUST have a payslip row for that month — self-scope check.
     const { data: slip } = await admin.schema('pay_v2').from('v_payslip_admin_summary')
-      .select('staff_email').eq('year', year).eq('month', month).ilike('staff_email', email).maybeSingle();
+      .select('staff_email').eq('year', year).eq('month', month).eq('staff_email', email).maybeSingle();
     if (!slip) return NextResponse.json({ error: 'No payslip found for you in that month.' }, { status: 404 });
 
     // Build the path from the CALLER's own name (from their own staff row) — never client input.
-    const { data: staff } = await admin.from('staff').select('full_name,name').ilike('email', email).maybeSingle();
+    const { data: staff } = await admin.from('staff').select('full_name,name').eq('email', email).maybeSingle();
     const name = staff?.full_name || staff?.name || email;
     const basePath = `${year}-${String(month).padStart(2, '0')}`;
     const path = `${basePath}/payslips/${safe(name)}_${basePath}.pdf`;

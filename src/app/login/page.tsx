@@ -1,10 +1,21 @@
 'use client';
 import Image from 'next/image';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 
 export default function Login() {
   const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  // Say why a sign-in was refused (it used to just show this page again, with no explanation).
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const h = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const raw = [q, h].map((p) => [p.get('error_code'), p.get('error_description'), p.get('error')].filter(Boolean).join(' ')).join(' ').trim();
+    if (!raw) return;
+    setProblem(/banned/i.test(raw) ? 'Your account is closed. Please contact the office.' : "Sign-in didn't work. Please try again.");
+  }, []);
+
   const signInGoogle = async () => {
     setBusy(true);
     await supabase.auth.signInWithOAuth({
@@ -21,6 +32,8 @@ export default function Login() {
         </div>
         <h1 className="mt-5 text-center text-lg font-semibold text-ink">Zordaq Auto Services</h1>
         <p className="mt-1 text-center text-sm text-ink-2">Putrajaya</p>
+
+        {problem && <p role="alert" className="mt-5 rounded-lg border border-rose-200 bg-bad-soft px-3 py-2 text-center text-sm text-bad">{problem}</p>}
 
         <button
           onClick={signInGoogle}
