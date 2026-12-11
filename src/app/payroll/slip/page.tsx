@@ -184,6 +184,9 @@ export default function PayslipPage() {
   // Part-time days-worked detail (from the BASE item's meta); null for monthly staff
   const [ptBase, setPtBase] = useState<{ days: number; dailyRate: number; label: string; winStart: string; winEnd: string } | null>(null);
 
+  // Absent-day rate saved with the UNPAID deduction (a part-month base is pro-rated, so base/26 is wrong there)
+  const [unpaidRate, setUnpaidRate] = useState<number>(0);
+
   // plumbing amounts
   const [unpaidAdj, setUnpaidAdj] = useState<number>(0); // EARN/UNPAID_ADJ
   const [unpaidExtra, setUnpaidExtra] = useState<number>(0); // DEDUCT/UNPAID_EXTRA
@@ -327,18 +330,20 @@ export default function PayslipPage() {
             .select('kind, code, amount, label, meta')
             .eq('period_id', per.id)
             .eq('staff_email', email)
-            .in('code', ['UNPAID_ADJ', 'UNPAID_EXTRA', 'BASE']);
+            .in('code', ['UNPAID_ADJ', 'UNPAID_EXTRA', 'BASE', 'UNPAID']);
 
           if (pErr) throw pErr;
 
           let adj = 0;
           let extra = 0;
+          let rate = 0;
           let ptb: { days: number; dailyRate: number; label: string; winStart: string; winEnd: string } | null = null;
 
           (plumb ?? []).forEach((r: any) => {
             const c = safeUpper(r.code);
             if (c === 'UNPAID_ADJ') adj = asNum(r.amount);
             if (c === 'UNPAID_EXTRA') extra = asNum(r.amount);
+            if (c === 'UNPAID') rate = asNum(r.meta?.daily_rate);
             if (c === 'BASE' && r.meta && r.meta.source === 'parttime_daily') {
               ptb = {
                 days: asNum(r.meta.pt_days),
@@ -353,10 +358,12 @@ export default function PayslipPage() {
           setUnpaidAdj(adj);
           setUnpaidExtra(extra);
           setPtBase(ptb);
+          setUnpaidRate(rate);
         } else {
           setUnpaidAdj(0);
           setUnpaidExtra(0);
           setPtBase(null);
+          setUnpaidRate(0);
         }
       } catch (e: any) {
         setErr(e?.message ?? String(e));
@@ -386,7 +393,7 @@ export default function PayslipPage() {
     : `${lastDayOfMonth} ${MONTHS_FULL[month - 1] || ''} ${year}`;
 
   const base = asNum(sum?.base_wage);
-  const dailyRate = base > 0 ? base / 26 : 0;
+  const dailyRate = unpaidRate > 0 ? unpaidRate : base > 0 ? base / 26 : 0;
   const daysUnpaid = dailyRate > 0 ? Math.round(unpaidFinal / dailyRate) : 0;
   const netWords = netInWords(displayNetPay);
 
