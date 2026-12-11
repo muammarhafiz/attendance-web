@@ -8,6 +8,7 @@ type CronJob = { jobname: string; schedule: string; active: boolean; last_run: s
 type Task = { key: string; label: string; enabled: boolean; schedule: Record<string, unknown> };
 
 const CRON_META: Record<string, { title: string; desc: string }> = {
+  'leavers-hourly': { title: 'Staff who have left', desc: 'Locks out anyone past their last working day, and moves them to Past staff once their final payroll is locked.' },
   'push-dispatch': { title: 'Phone push notifications', desc: 'Checks the notification bell for new alerts and pushes them to subscribed phones.' },
   'daily-customers-refresh': { title: 'Customer list refresh', desc: 'Pulls the latest Niagawan customer list overnight so name lookups stay current.' },
 };
@@ -41,6 +42,7 @@ const INAPP = [
 ];
 
 function cronHuman(expr: string): string {
+  if (/^\d+ \* \* \* \*$/.test(expr)) return 'Every hour';
   if (expr === '* * * * *') return 'Every minute';
   const m = expr.match(/^(\d+)\s+(\d+)\s+\*\s+\*\s+\*$/);
   if (m) {

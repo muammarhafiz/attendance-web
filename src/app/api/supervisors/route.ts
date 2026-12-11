@@ -28,6 +28,8 @@ export async function GET(req: Request) {
       .select('email,name')
       .eq('position', 'Supervisor')
       .is('archived_at', null)
+      .is('login_locked_at', null)
+      .or(`employment_end_date.is.null,employment_end_date.gte.${new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10)}`)
       .order('name');
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     return NextResponse.json({ supervisors: data ?? [] }, { status: 200 });

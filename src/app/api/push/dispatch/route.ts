@@ -65,16 +65,18 @@ export async function POST(req: Request) {
   //  - pinv_created       → office team (admins + month_end positions)
   //  - request submit     → admins + supervisors
   //  - request decision   → all active staff
-  const { data: staffRows } = await pushAdmin.from('staff').select('email, is_admin, position').is('archived_at', null);
+  const { data: staffRows } = await pushAdmin.from('staff').select('email, is_admin, position, employment_end_date, login_locked_at').is('archived_at', null);
+  const todayKL = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
   const { data: paRows } = await pushAdmin.from('position_access').select('position').eq('feature', 'month_end').eq('allowed', true);
   const officePositions = new Set((paRows ?? []).map((r) => String((r as { position: string }).position)));
   const adminEmails = new Set<string>();
   const officeEmails = new Set<string>();      // Owner + Manager + Office (pinv_created audience)
   const supervisorEmails = new Set<string>();  // position = 'Supervisor'
   const allStaffEmails = new Set<string>();     // every active staff (decision audience)
-  for (const r of (staffRows ?? []) as { email: string | null; is_admin: boolean | null; position: string | null }[]) {
+  for (const r of (staffRows ?? []) as { email: string | null; is_admin: boolean | null; position: string | null; employment_end_date: string | null; login_locked_at: string | null }[]) {
     const e = String(r.email ?? '').toLowerCase();
     if (!e) continue;
+    if (r.login_locked_at || (r.employment_end_date && r.employment_end_date < todayKL)) continue; // has left
     allStaffEmails.add(e);
     if (r.is_admin) { adminEmails.add(e); officeEmails.add(e); }
     else if (r.position && officePositions.has(r.position)) officeEmails.add(e);

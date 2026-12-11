@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { useToast } from '@/components/Toast';
+import LastWorkingDay, { leaverBadge, type LeaverRow, type LeaverSaved } from '@/components/LastWorkingDay';
 
 /* ---------- Types ---------- */
 type StaffBrief = {
@@ -43,6 +44,7 @@ type StaffFull = {
   position: string | null;
   start_date: string | null;
   employment_end_date?: string | null;
+  employment_end_reason?: string | null;
 
   epf_no: string | null;
   socso_no: string | null;
@@ -54,6 +56,7 @@ type StaffFull = {
 
   // payroll flags
   archived_at?: string | null;
+  login_locked_at?: string | null;
   include_in_payroll?: boolean | null;
   skip_payroll?: boolean | null; // DB trigger keeps this in sync
   salary_based_on_attendance?: boolean | null;
@@ -74,7 +77,6 @@ type NewEmployee = {
   is_admin: boolean;
 
   // new toggles
-  archived: boolean;
   include_in_payroll: boolean;
   salary_based_on_attendance: boolean;
   epf_enabled: boolean;
@@ -89,20 +91,13 @@ function rm(n?: number | null) {
   return `RM ${v.toFixed(2)}`;
 }
 
-function nowIso() {
-  return new Date().toISOString();
-}
-
 type OffbSummary = {
   name: string; basic_salary: number; employment_end_date: string | null; already_archived: boolean;
   proration: { worked_days: number; month_days: number; suggested_base: number } | null;
   unpaid_commission: { invoices: number; sales: number };
   advances_to_settle: { count: number; amount: number };
-  unlocked_payslip: boolean;
-  target_period: { year: number; month: number; has_lines: boolean; total: number } | null;
   error?: string;
 };
-const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 export default function EmployeesPage() {
   const [authed, setAuthed] = useState<boolean | null>(null);
@@ -111,6 +106,8 @@ export default function EmployeesPage() {
 
   const [loading, setLoading] = useState(false);
   const [rows, setRows] = useState<StaffBrief[]>([]);
+  const [leaveDirty, setLeaveDirty] = useState(false); // a last working day was typed but not saved
+  const [board, setBoard] = useState<Record<string, LeaverRow>>({}); // people with a last working day, by email
   const [q, setQ] = useState('');
   const [showArchived, setShowArchived] = useState(false);
   const [deleting, setDeleting] = useState<string | null>(null);
@@ -121,13 +118,12 @@ export default function EmployeesPage() {
   const [saving, setSaving] = useState(false);
   // Snapshot of the ORIGINAL pay-relevant fields when the editor opens, so a position/contact-only
   // save can skip the expensive payroll rebuild (that heavy rebuild is what froze the Save button).
-  const origPayrollRef = useRef<{ basic: number; inc: boolean; sba: boolean; epf: boolean; socso: boolean; eis: boolean; trk: boolean; arch: boolean } | null>(null);
+  const origPayrollRef = useRef<{ basic: number; inc: boolean; sba: boolean; epf: boolean; socso: boolean; eis: boolean; trk: boolean } | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
   const [editIsAdmin, setEditIsAdmin] = useState<boolean>(false);
 
   // NEW editor toggles
-  const [editArchived, setEditArchived] = useState<boolean>(false);
   const [editIncludeInPayroll, setEditIncludeInPayroll] = useState<boolean>(true);
   const [editSalaryBasedOnAttendance, setEditSalaryBasedOnAttendance] = useState<boolean>(true);
   const [editEpfEnabled, setEditEpfEnabled] = useState<boolean>(true);
@@ -160,7 +156,6 @@ export default function EmployeesPage() {
     basic_salary: '0.00',
     is_admin: false,
 
-    archived: false,
     include_in_payroll: true,
     salary_based_on_attendance: true,
     epf_enabled: true,
@@ -267,10 +262,19 @@ export default function EmployeesPage() {
     setLoading(false);
   };
 
-  const reloadList = () => (showArchived ? loadArchived() : load());
+  const loadBoard = async () => {
+    const { data } = await supabase.rpc('leaver_board');
+    const next: Record<string, LeaverRow> = {};
+    ((data ?? []) as LeaverRow[]).forEach((r) => { next[r.email.toLowerCase()] = r; });
+    setBoard(next);
+  };
+
+  const reloadList = async () => {
+    await Promise.all([showArchived ? loadArchived() : load(), loadBoard()]);
+  };
 
   useEffect(() => {
-    if (authed && isAdmin) { if (showArchived) loadArchived(); else load(); }
+    if (authed && isAdmin) reloadList();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authed, isAdmin, showArchived]);
 
@@ -304,7 +308,6 @@ export default function EmployeesPage() {
 
     // Sync local toggles with DB row (coalesce for safety)
     setEditIsAdmin(!!row?.is_admin);
-    setEditArchived(!!row?.archived_at);
 
     setEditIncludeInPayroll(row?.include_in_payroll ?? true);
     setEditSalaryBasedOnAttendance(row?.salary_based_on_attendance ?? true);
@@ -322,7 +325,6 @@ export default function EmployeesPage() {
       socso: row?.socso_enabled ?? true,
       eis: row?.eis_enabled ?? true,
       trk: row?.track_attendance ?? true,
-      arch: !!row?.archived_at,
     };
   };
 
@@ -332,27 +334,15 @@ export default function EmployeesPage() {
       setMsg('Not allowed.');
       return;
     }
+    if (leaveDirty) {
+      toast.error('You changed the last working day but didn\'t save it. Press "Save last day", or change it back.');
+      return;
+    }
 
     setSaving(true);
     setMsg(null);
 
     try {
-      // Guardrail: archiving rebuilds the latest OPEN payroll period and removes this person's
-      // lines there. If that period holds their (unfinalised) pay, warn before wiping it.
-      if (editArchived && !origPayrollRef.current?.arch) {
-        const { data: sum } = await supabase.rpc('offboard_summary', { p_email: model.email });
-        const s = (sum ?? null) as OffbSummary | null;
-        const tp = s?.target_period;
-        if (s?.unlocked_payslip && tp?.has_lines) {
-          const ok = window.confirm(
-            `Archiving ${s?.name ?? model.email} will rebuild the ${MON[tp.month - 1]} ${tp.year} payroll and REMOVE their lines there (RM ${Number(tp.total).toFixed(2)}).\n\nIf that month is their final pay, finalise & lock it FIRST, then archive.\n\nArchive anyway?`,
-          );
-          if (!ok) { setSaving(false); return; }
-        }
-      }
-
-      const archived_at = editArchived ? (model.archived_at ?? nowIso()) : null;
-
       const payload: Partial<StaffFull> = {
         ...model,
         full_name: emptyToNull(model.full_name) ?? emptyToNull(model.name),
@@ -370,7 +360,6 @@ export default function EmployeesPage() {
         bank_account_no: emptyToNull(model.bank_account_no),
         position: emptyToNull(model.position),
         start_date: emptyToNull(model.start_date),
-        employment_end_date: emptyToNull((model as any).employment_end_date),
         epf_no: emptyToNull(model.epf_no),
         socso_no: emptyToNull(model.socso_no),
         eis_no: emptyToNull(model.eis_no),
@@ -378,7 +367,6 @@ export default function EmployeesPage() {
         is_admin: editIsAdmin,
 
         // NEW toggles
-        archived_at,
         include_in_payroll: !!editIncludeInPayroll,
         salary_based_on_attendance: !!editSalaryBasedOnAttendance,
         epf_enabled: !!editEpfEnabled,
@@ -386,6 +374,12 @@ export default function EmployeesPage() {
         eis_enabled: !!editEisEnabled,
         track_attendance: !!editTrackAttendance,
       };
+      // Leaving is saved only by the "Leaving the company" block. Never send these from here: an old
+      // open screen would undo a last working day, a lock-out or an automatic archive.
+      delete payload.employment_end_date;
+      delete payload.employment_end_reason;
+      delete payload.archived_at;
+      delete payload.login_locked_at;
 
       const { error: upErr } = await supabase.from('staff').update(payload).eq('email', model.email);
       if (upErr) throw upErr;
@@ -395,7 +389,6 @@ export default function EmployeesPage() {
       // the Save button when several employees were saved quickly).
       const o = origPayrollRef.current;
       const trkChanged  = !o || (!!editTrackAttendance !== o.trk);
-      const archChanged = !o || (!!archived_at !== o.arch);
       const payrollChanged = !o
         || Number(model.basic_salary ?? 0) !== o.basic
         || (!!editIncludeInPayroll !== o.inc)
@@ -403,26 +396,13 @@ export default function EmployeesPage() {
         || (!!editEpfEnabled !== o.epf)
         || (!!editSocsoEnabled !== o.socso)
         || (!!editEisEnabled !== o.eis)
-        || trkChanged
-        || archChanged;
+        || trkChanged;
 
       // Refresh attendance for this month only if the track-attendance toggle changed
       if (trkChanged) {
         try {
           const fom = today.slice(0, 8) + '01';
           await supabase.rpc('attendance_v2_recompute', { p_from: fom, p_to: today });
-        } catch { /* non-fatal */ }
-      }
-
-      // Revoke / restore login access only when the archived state changed (best-effort)
-      if (archChanged) {
-        try {
-          const tok = (await supabase.auth.getSession()).data.session?.access_token;
-          await fetch('/api/admin/set-login-access', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...(tok ? { Authorization: `Bearer ${tok}` } : {}) },
-            body: JSON.stringify({ email: model.email, archived: editArchived }),
-          });
         } catch { /* non-fatal */ }
       }
 
@@ -439,7 +419,10 @@ export default function EmployeesPage() {
           .maybeSingle();
         if (perErr) throw perErr;
 
-        if (period?.year && period?.month) {
+        // Never an old month left open by accident: only last month, this month or later.
+        const nowKL = new Date(Date.now() + 8 * 3600e3);
+        const recent = !!period && period.year * 12 + period.month >= nowKL.getUTCFullYear() * 12 + nowKL.getUTCMonth();
+        if (recent && period?.year && period?.month) {
           const b = await supabase.schema('pay_v2').rpc('build_period', { p_year: period.year, p_month: period.month });
           // If build_period is admin-only, this should work because page is admin gated.
           if (b.error) {
@@ -459,8 +442,8 @@ export default function EmployeesPage() {
         }
       }
 
-      setMsg(editArchived ? 'Saved. Employee archived & login revoked.' : 'Saved.');
-      toast.success(editArchived ? 'Saved — employee archived.' : 'Saved.');
+      setMsg('Saved.');
+      toast.success('Saved.');
       await reloadList();
     } catch (e: any) {
       setMsg(`Save failed: ${e.message ?? e}`);
@@ -481,7 +464,6 @@ export default function EmployeesPage() {
       basic_salary: '0.00',
       is_admin: false,
 
-      archived: false,
       include_in_payroll: true,
       salary_based_on_attendance: true,
       epf_enabled: true,
@@ -527,7 +509,7 @@ export default function EmployeesPage() {
       if (existing) {
         const who = (existing.full_name || existing.name || email) as string;
         const m = existing.archived_at
-          ? `${who} already uses this email but is archived — reactivate them from their row instead of adding.`
+          ? `${who} already uses this email but has left. Press “Show past staff”, open their name, then “Bring back”.`
           : `${who} already uses this email — edit them from the list instead of adding a new one.`;
         setAddMsg(m);
         toast.error(m);
@@ -541,7 +523,7 @@ export default function EmployeesPage() {
         start_date: start,
         basic_salary: Number.isFinite(salaryNum) ? salaryNum : 0,
 
-        archived_at: newEmp.archived ? nowIso() : null,
+        archived_at: null,
         employment_end_date: null,
 
         include_in_payroll: !!newEmp.include_in_payroll,
@@ -621,7 +603,7 @@ export default function EmployeesPage() {
     <main className="mx-auto max-w-7xl px-4 py-6">
       <header className="mb-4 flex flex-wrap items-center gap-3">
         <h1 className="text-2xl font-semibold tracking-tight text-ink">Employees</h1>
-        {showArchived && <span className="rounded-full bg-ink/10 px-2 py-0.5 text-xs font-medium text-ink-2">Archived</span>}
+        {showArchived && <span className="rounded-full bg-ink/10 px-2 py-0.5 text-xs font-medium text-ink-2">Past staff</span>}
         <div className="ml-auto flex items-center gap-2">
           <input
             className="rounded-lg border border-line px-2 py-1 text-sm w-72"
@@ -633,7 +615,7 @@ export default function EmployeesPage() {
             className="rounded-lg border border-line px-3 py-1.5 text-sm text-ink-2 hover:bg-ink/5"
             onClick={() => setShowArchived((v) => !v)}
           >
-            {showArchived ? 'Show active' : 'Show archived'}
+            {showArchived ? 'Show current staff' : 'Show past staff'}
           </button>
           {!showArchived && (
             <button className="rounded-lg bg-good px-3.5 py-2 text-sm font-semibold text-white hover:opacity-90" onClick={openAdd}>
@@ -667,6 +649,12 @@ export default function EmployeesPage() {
                     <button className="text-accent hover:underline" onClick={() => openEditor(r.email)}>
                       {r.display_name ?? r.email}
                     </button>
+                    {(() => {
+                      const b = leaverBadge(board[r.email.toLowerCase()]);
+                      return b && (
+                        <span className={`ml-2 inline-block rounded-full px-2 py-0.5 text-xs font-medium ${b.tone === 'warn' ? 'bg-warn-soft text-warn' : 'bg-ink/10 text-ink-2'}`}>{b.text}</span>
+                      );
+                    })()}
                   </td>
                   <td className="border-b px-3 py-2">{r.email}</td>
                   <td className="border-b px-3 py-2 text-right">{rm(r.salary_basic)}</td>
@@ -707,7 +695,10 @@ export default function EmployeesPage() {
         <div className="fixed inset-0 z-40 bg-black/40" onClick={(e) => e.target === e.currentTarget && closeEditor()}>
           <div className="absolute right-0 top-0 h-full w-[min(720px,92vw)] overflow-y-auto bg-card shadow-xl">
             <div className="flex items-center justify-between border-b px-4 py-3">
-              <div className="font-semibold">Edit employee — {model.email}</div>
+              <div className="min-w-0">
+                <div className="truncate font-semibold">{model.full_name || model.name || model.email}</div>
+                <div className="truncate text-xs text-ink-3">{model.email}</div>
+              </div>
               <button className="rounded-lg border border-line px-3 py-1.5 text-sm text-ink-2" onClick={closeEditor}>
                 Close
               </button>
@@ -722,20 +713,27 @@ export default function EmployeesPage() {
                 </p>
               </Section>
 
-              {/* Employment status */}
-              <Section title="Employment status">
+              {/* Leaving */}
+              <Section title="Leaving the company">
                 <div className="flex flex-col gap-3">
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <DateInput label="Last working day (resignation)" value={(model as any).employment_end_date ?? ''} onChange={(v) => setModel((m) => ({ ...m!, employment_end_date: v || null }) as StaffFull)} />
-                    <Text label="Reason (optional)" value={(model as any).employment_end_reason ?? ''} onChange={(v) => setModel((m) => ({ ...m!, employment_end_reason: v || null }) as StaffFull)} />
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <input id="archived-flag" type="checkbox" checked={editArchived} onChange={(e) => setEditArchived(e.target.checked)} />
-                    <label htmlFor="archived-flag" className="text-sm">Archived / Resigned (removes from active employee list &amp; payroll)</label>
-                  </div>
-                  <div className="text-xs text-ink-2">
-                    Safe order: set the <span className="font-medium">last working day</span> → run &amp; <span className="font-medium">lock</span> their final pay → <span className="font-medium">then</span> tick Archived. Archiving rebuilds the open payroll and removes their lines, so do it last. Uncheck to reactivate.
-                  </div>
+                  <LastWorkingDay
+                    email={model.email}
+                    name={model.full_name || model.name || model.email}
+                    endDate={model.employment_end_date ?? null}
+                    reason={model.employment_end_reason ?? null}
+                    archived={!!model.archived_at}
+                    lockedOut={!!model.login_locked_at}
+                    board={board[model.email.toLowerCase()]}
+                    onDirty={setLeaveDirty}
+                    onSaved={(r: LeaverSaved) => {
+                      setModel((m) => (m && {
+                        ...m, employment_end_date: r.employment_end_date, employment_end_reason: r.employment_end_reason,
+                        archived_at: r.archived_at, login_locked_at: r.login_locked_at, start_date: r.start_date,
+                      }));
+                      setOffb(null);
+                      reloadList();
+                    }}
+                  />
 
                   {model.email && (
                     <div>
@@ -744,16 +742,11 @@ export default function EmployeesPage() {
                       </button>
                       {offb && !offb.error && (
                         <div className="mt-2 rounded-lg border border-line bg-ink/[0.02] p-3 text-xs text-ink-2">
-                          {offb.unlocked_payslip && offb.target_period && (
-                            <div className="mb-2 rounded border border-amber-200 bg-warn-soft px-2 py-1.5 text-warn">
-                              ⚠️ Archiving now rebuilds <b>{MON[offb.target_period.month - 1]} {offb.target_period.year}</b> payroll and removes {offb.name}&rsquo;s lines there (RM {Number(offb.target_period.total).toFixed(2)}). Finalise &amp; lock that month first.
-                            </div>
-                          )}
                           <ul className="space-y-1">
                             {offb.proration && (
                               <li>Part-month base (if last day is mid-month): {offb.proration.worked_days}/{offb.proration.month_days} days → suggested <b>RM {Number(offb.proration.suggested_base).toFixed(2)}</b> <span className="text-ink-3">(from RM {Number(offb.basic_salary).toFixed(2)}; verify vs your divisor)</span></li>
                             )}
-                            <li>Advances on file: <b>{offb.advances_to_settle.count}</b> (RM {Number(offb.advances_to_settle.amount).toFixed(2)}) — recover from final pay.</li>
+                            <li>Advances not yet taken from pay: <b>{offb.advances_to_settle.count}</b> (RM {Number(offb.advances_to_settle.amount).toFixed(2)}).</li>
                             <li>Commission earned, not yet paid: <b>{offb.unpaid_commission.invoices}</b> invoice(s), RM {Number(offb.unpaid_commission.sales).toFixed(2)} of their sales still unpaid — decide whether to pay out.</li>
                             <li>Also check: unused annual leave (pay out or forfeit); company property returned.</li>
                           </ul>
@@ -921,13 +914,6 @@ export default function EmployeesPage() {
                   <Select label="Position" value={newEmp.position} onChange={(v) => setNewEmp((e) => ({ ...e, position: v, ...(v === 'Other branch' ? { salary_based_on_attendance: false, include_in_payroll: false, epf_enabled: false, socso_enabled: false, eis_enabled: false } : {}) }))} options={POSITION_OPTIONS} />
                   <DateInput label="Start date" value={newEmp.start_date} onChange={(v) => setNewEmp((e) => ({ ...e, start_date: v }))} />
                   <Money label="Basic salary" value={Number(newEmp.basic_salary)} onChange={(v) => setNewEmp((e) => ({ ...e, basic_salary: String(v) }))} />
-
-                  <div className="flex items-center gap-2">
-                    <input id="new-archived" type="checkbox" checked={newEmp.archived} onChange={(e) => setNewEmp((s) => ({ ...s, archived: e.target.checked }))} />
-                    <label htmlFor="new-archived" className="text-sm">
-                      Archived / Resigned
-                    </label>
-                  </div>
 
                   <div className="flex items-center gap-2">
                     <input

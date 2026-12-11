@@ -30,6 +30,12 @@ export async function GET(req: NextRequest) {
     }
   );
 
+  // Google sign-in was refused (for example, a locked-out leaver): show the reason on the login page.
+  const refused = url.searchParams.get('error_description') || url.searchParams.get('error');
+  if (!code && refused) {
+    return NextResponse.redirect(new URL(`/login?error=${encodeURIComponent(refused)}`, url.origin));
+  }
+
   if (code) {
     const { error } = await supabase.auth.exchangeCodeForSession(code);
     if (error) {

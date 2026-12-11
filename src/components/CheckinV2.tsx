@@ -1217,7 +1217,8 @@ export default function CheckinV2({ embedded = false, previewEmail }: { embedded
                 <div className="mt-3 space-y-3">
                   <div className="space-y-2">
                     <div className="text-xs font-semibold uppercase tracking-wide text-ink-3">Personal</div>
-                    <ProfileField label="Full name" value={pf.full_name} onChange={(v) => setPf((p) => ({ ...p, full_name: v }))} />
+                    <ProfileRow label="Full name" value={pf.full_name} />
+                    <p className="text-xs text-ink-3">To change your name, ask the office.</p>
                     <div className="grid grid-cols-2 gap-2">
                       <ProfileField label="Nationality" value={pf.nationality} onChange={(v) => setPf((p) => ({ ...p, nationality: v }))} />
                       <ProfileField label="NRIC" value={pf.nric} onChange={(v) => setPf((p) => ({ ...p, nric: v }))} />
