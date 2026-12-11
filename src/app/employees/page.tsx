@@ -744,7 +744,7 @@ export default function EmployeesPage() {
                         <div className="mt-2 rounded-lg border border-line bg-ink/[0.02] p-3 text-xs text-ink-2">
                           <ul className="space-y-1">
                             {offb.proration && (
-                              <li>Part-month base (if last day is mid-month): {offb.proration.worked_days}/{offb.proration.month_days} days → suggested <b>RM {Number(offb.proration.suggested_base).toFixed(2)}</b> <span className="text-ink-3">(from RM {Number(offb.basic_salary).toFixed(2)}; verify vs your divisor)</span></li>
+                              <li>Part-month base (if last day is mid-month): {offb.proration.worked_days}/{offb.proration.month_days} days → suggested <b>RM {Number(offb.proration.suggested_base).toFixed(2)}</b> <span className="text-ink-3">(from RM {Number(offb.basic_salary).toFixed(2)})</span></li>
                             )}
                             <li>Advances not yet taken from pay: <b>{offb.advances_to_settle.count}</b> (RM {Number(offb.advances_to_settle.amount).toFixed(2)}).</li>
                             <li>Commission earned, not yet paid: <b>{offb.unpaid_commission.invoices}</b> invoice(s), RM {Number(offb.unpaid_commission.sales).toFixed(2)} of their sales still unpaid — decide whether to pay out.</li>
