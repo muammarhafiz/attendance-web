@@ -149,6 +149,7 @@ export default function CheckinV2({ embedded = false, previewEmail }: { embedded
   const [mcCertBusy, setMcCertBusy] = useState<string | null>(null);
   const [offProof, setOffProof] = useState<{ id: string; date_from: string; date_to: string; reason: string | null; proof_deadline: string | null }[]>([]); // off-day the office asked for proof on
   const [offProofBusy, setOffProofBusy] = useState<string | null>(null);
+  const [emProof, setEmProof] = useState<{ id: string; absent_date: string; reason: string | null; proof_deadline: string | null; record_as: string | null }[]>([]); // emergency absence the office asked for proof on
   const [proofFile, setProofFile] = useState<Record<string, File>>({}); // chosen-but-not-yet-uploaded proof, by request id
   const [proofErr, setProofErr] = useState<Record<string, string>>({}); // last upload error, by request id
   const pickProof = (id: string, f: File | null) =>
@@ -293,6 +294,16 @@ export default function CheckinV2({ embedded = false, previewEmail }: { embedded
   }, [email]);
   useEffect(() => { if (email) loadOffProof(); }, [email, loadOffProof]);
 
+  // Emergency absences the office marked "needs proof" (e.g. sick → MC) — same upload, same deadline rules.
+  const loadEmProof = useCallback(async () => {
+    if (!email) return;
+    const { data } = await supabase.from('emergency_absences')
+      .select('id,absent_date,reason,proof_deadline,record_as')
+      .eq('staff_email', email).eq('status', 'awaiting_proof').is('file_path', null).order('proof_deadline', { ascending: true });
+    setEmProof((data ?? []) as { id: string; absent_date: string; reason: string | null; proof_deadline: string | null; record_as: string | null }[]);
+  }, [email]);
+  useEffect(() => { if (email) loadEmProof(); }, [email, loadEmProof]);
+
   const uploadMcCert = async (id: string) => {
     const file = proofFile[id];
     if (readOnly || !file || !email) return;
@@ -313,19 +324,19 @@ export default function CheckinV2({ embedded = false, previewEmail }: { embedded
     }
   };
 
-  const uploadOffProof = async (id: string) => {
+  const uploadOffProof = async (id: string, kind: 'offday' | 'emergency' = 'offday') => {
     const file = proofFile[id];
     if (readOnly || !file || !email) return;
     setOffProofBusy(id); setProofErr((p) => ({ ...p, [id]: '' }));
     try {
       const ext = (file.name.split('.').pop() || 'jpg').toLowerCase();
-      const path = `${email}/offproof_${id}_${crypto.randomUUID()}.${ext}`;
+      const path = `${email}/${kind === 'emergency' ? 'emproof' : 'offproof'}_${id}_${crypto.randomUUID()}.${ext}`;
       const up = await supabase.storage.from('mc').upload(path, file, { upsert: false });
       if (up.error) throw up.error;
-      const { error } = await supabase.rpc('attach_proof', { p_type: 'offday', p_id: id, p_path: path });
+      const { error } = await supabase.rpc('attach_proof', { p_type: kind, p_id: id, p_path: path });
       if (error) throw error;
       pickProof(id, null);
-      await loadOffProof();
+      await (kind === 'emergency' ? loadEmProof() : loadOffProof());
     } catch (e: unknown) {
       setProofErr((p) => ({ ...p, [id]: e instanceof Error ? e.message : String(e) }));
     } finally {
@@ -927,7 +938,7 @@ export default function CheckinV2({ embedded = false, previewEmail }: { embedded
               )}
 
               {/* Proof the office asked for — MC certificate or off-day proof — upload here by the deadline */}
-              {(mcPending.length > 0 || offProof.length > 0) && (
+              {(mcPending.length > 0 || offProof.length > 0 || emProof.length > 0) && (
                 <div className="mb-3 rounded-card bg-warn-soft p-4">
                   <div className="flex items-center gap-2 text-sm font-semibold text-warn"><span className="text-warn"><Icon name="file" size={16} /></span> Proof needed</div>
                   <div className="mt-2 space-y-2">
@@ -969,8 +980,27 @@ export default function CheckinV2({ embedded = false, previewEmail }: { embedded
                         </div>
                       );
                     })}
+                    {emProof.map((o) => {
+                      const due = proofDue(o.proof_deadline);
+                      return (
+                        <div key={o.id} className="rounded-md bg-card p-3">
+                          <div className="text-sm font-medium text-ink">{o.record_as === 'MC' ? 'MC' : 'Proof'} for {fmtDate(o.absent_date)}</div>
+                          {o.reason && <div className="text-xs text-ink-3">{o.reason}</div>}
+                          {o.record_as === 'MC' && <div className="text-[11px] text-ink-3">Upload a photo of your MC slip.</div>}
+                          {due && <div className={`mt-1 inline-block rounded-md px-2 py-0.5 text-xs font-semibold ${due.cls}`}>{due.txt}</div>}
+                          <input type="file" accept="image/*,application/pdf" disabled={readOnly || offProofBusy === o.id} onChange={(e) => { pickProof(o.id, e.target.files?.[0] ?? null); setProofErr((p) => ({ ...p, [o.id]: '' })); }} className="mt-1.5 block w-full text-sm text-ink-2 file:mr-3 file:rounded-md file:border-0 file:bg-accent file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-white disabled:opacity-50" />
+                          {proofFile[o.id] && (
+                            <div className="mt-1.5 flex items-center gap-2">
+                              <button onClick={() => uploadOffProof(o.id, 'emergency')} disabled={offProofBusy === o.id} className="shrink-0 rounded-md bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50">{offProofBusy === o.id ? 'Uploading…' : 'Upload'}</button>
+                              <span className="min-w-0 truncate text-[11px] text-ink-3">{proofFile[o.id].name}</span>
+                            </div>
+                          )}
+                          {proofErr[o.id] && <div className="mt-1 text-xs font-medium text-bad">Upload failed — {proofErr[o.id]}. Tap Upload to try again.</div>}
+                        </div>
+                      );
+                    })}
                   </div>
-                  <div className="mt-2 text-xs text-ink-3">{(mcPending.some((m) => m.status === 'awaiting_proof') || offProof.length > 0) ? 'Until you upload and the office approves, those days stay unpaid.' : 'Your pay isn’t affected — please still send these for our records.'}</div>
+                  <div className="mt-2 text-xs text-ink-3">{(mcPending.some((m) => m.status === 'awaiting_proof') || offProof.length > 0 || emProof.length > 0) ? 'Until you upload and the office approves, those days stay unpaid.' : 'Your pay isn’t affected — please still send these for our records.'}</div>
                 </div>
               )}
 
@@ -1086,7 +1116,7 @@ export default function CheckinV2({ embedded = false, previewEmail }: { embedded
                           <div className="text-ink-2">{fmtDate(r.absent_date)}</div>
                           <div className="truncate text-xs text-ink-3">{r.reason}{r.file_path ? ' · photo ✓' : ''}</div>
                         </div>
-                        <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${r.status === 'handled' ? 'bg-good-soft text-good' : 'bg-warn-soft text-warn'}`}>{r.status === 'handled' ? 'Recorded' : 'Sent'}</span>
+                        <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${r.status === 'handled' ? 'bg-good-soft text-good' : 'bg-warn-soft text-warn'}`}>{r.status === 'handled' ? 'Recorded' : r.status === 'awaiting_proof' ? 'Proof needed' : 'Sent'}</span>
                       </div>
                     ))}
                   </div>
