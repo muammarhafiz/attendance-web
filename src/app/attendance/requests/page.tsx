@@ -4,7 +4,7 @@
 // Replaces the five separate approver pages (/leave, /halfday-req, /mc, /advance, /emergency),
 // which now redirect here. Off-day/half-day/MC/advance are approve-or-reject requests; emergency
 // is a classify-and-record flow (the absence already happened — pick what it counts as).
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { openSignedFile } from '@/lib/openSignedFile';
 import { useToast } from '@/components/Toast';
@@ -27,6 +27,7 @@ type Req = {
   amount: number | null;
   credit_by: string | null;
   proof_deadline: string | null;
+  record_as: string | null;         // emergency + needs proof: what the day becomes once the proof is approved
 };
 
 // Raw row shapes per source table (only the columns we read).
@@ -34,7 +35,7 @@ type OffRow = { id: string; staff_email: string; status: string; created_at: str
 type HdRow = { id: string; staff_email: string; status: string; created_at: string; review_note: string | null; reason: string | null; informed_supervisor: string | null; date_from: string; date_to: string; half: string; proof_deadline: string | null };
 type McRow = { id: string; staff_email: string; status: string; created_at: string; note: string | null; date_from: string; date_to: string; file_path: string | null; proof_deadline: string | null };
 type AdvRow = { id: string; staff_email: string; status: string; requested_at: string; review_note: string | null; reason: string | null; amount: number; credit_by: string | null };
-type EmRow = { id: string; staff_email: string; status: string; created_at: string; reason: string | null; informed_supervisor: string | null; absent_date: string; file_path: string | null; proof_deadline: string | null };
+type EmRow = { id: string; staff_email: string; status: string; created_at: string; reason: string | null; informed_supervisor: string | null; absent_date: string; file_path: string | null; proof_deadline: string | null; record_as: string | null };
 
 const KIND_META: Record<Kind, { icon: string; label: string }> = {
   offday: { icon: '🌴', label: 'Off-day' },
@@ -94,6 +95,8 @@ export default function RequestsPage() {
   const [actId, setActId] = useState<string | null>(null);     // request id whose approve/reject drawer is open
   const [actMode, setActMode] = useState<'approve' | 'reject' | null>(null);
   const [actNote, setActNote] = useState('');
+  // record() is defined below confirmApprove; the drawer reaches it through this ref.
+  const recordRef = useRef<((r: Req, alsoSetDay: boolean, asStatus?: string) => Promise<void>) | null>(null);
 
   useEffect(() => {
     (async () => {
@@ -128,11 +131,11 @@ export default function RequestsPage() {
       supabase.from('attendance_doc_requests').select('id,staff_email,day,label').is('doc_path', null),
     ]);
     const rows: Req[] = [];
-    ((off.data ?? []) as OffRow[]).forEach((r) => rows.push({ kind: 'offday', id: r.id, staff_email: r.staff_email, status: r.status, ts: r.created_at, review_note: r.review_note, reason: r.reason, informed_supervisor: r.informed_supervisor, date_from: r.date_from, date_to: r.date_to, half: null, file_path: r.file_path, amount: null, credit_by: null, proof_deadline: r.proof_deadline }));
-    ((hd.data ?? []) as HdRow[]).forEach((r) => rows.push({ kind: 'halfday', id: r.id, staff_email: r.staff_email, status: r.status, ts: r.created_at, review_note: r.review_note, reason: r.reason, informed_supervisor: r.informed_supervisor, date_from: r.date_from, date_to: r.date_to, half: r.half, file_path: null, amount: null, credit_by: null, proof_deadline: r.proof_deadline }));
-    ((mcq.data ?? []) as McRow[]).forEach((r) => rows.push({ kind: 'mc', id: r.id, staff_email: r.staff_email, status: r.status, ts: r.created_at, review_note: null, reason: r.note, informed_supervisor: null, date_from: r.date_from, date_to: r.date_to, half: null, file_path: r.file_path, amount: null, credit_by: null, proof_deadline: r.proof_deadline }));
-    ((adv.data ?? []) as AdvRow[]).forEach((r) => rows.push({ kind: 'advance', id: r.id, staff_email: r.staff_email, status: r.status, ts: r.requested_at, review_note: r.review_note, reason: r.reason, informed_supervisor: null, date_from: null, date_to: null, half: null, file_path: null, amount: r.amount, credit_by: r.credit_by, proof_deadline: null }));
-    ((em.data ?? []) as EmRow[]).forEach((r) => rows.push({ kind: 'emergency', id: r.id, staff_email: r.staff_email, status: r.status, ts: r.created_at, review_note: null, reason: r.reason, informed_supervisor: r.informed_supervisor, date_from: r.absent_date, date_to: r.absent_date, half: null, file_path: r.file_path, amount: null, credit_by: null, proof_deadline: r.proof_deadline }));
+    ((off.data ?? []) as OffRow[]).forEach((r) => rows.push({ kind: 'offday', id: r.id, staff_email: r.staff_email, status: r.status, ts: r.created_at, review_note: r.review_note, reason: r.reason, informed_supervisor: r.informed_supervisor, date_from: r.date_from, date_to: r.date_to, half: null, file_path: r.file_path, amount: null, credit_by: null, proof_deadline: r.proof_deadline, record_as: null }));
+    ((hd.data ?? []) as HdRow[]).forEach((r) => rows.push({ kind: 'halfday', id: r.id, staff_email: r.staff_email, status: r.status, ts: r.created_at, review_note: r.review_note, reason: r.reason, informed_supervisor: r.informed_supervisor, date_from: r.date_from, date_to: r.date_to, half: r.half, file_path: null, amount: null, credit_by: null, proof_deadline: r.proof_deadline, record_as: null }));
+    ((mcq.data ?? []) as McRow[]).forEach((r) => rows.push({ kind: 'mc', id: r.id, staff_email: r.staff_email, status: r.status, ts: r.created_at, review_note: null, reason: r.note, informed_supervisor: null, date_from: r.date_from, date_to: r.date_to, half: null, file_path: r.file_path, amount: null, credit_by: null, proof_deadline: r.proof_deadline, record_as: null }));
+    ((adv.data ?? []) as AdvRow[]).forEach((r) => rows.push({ kind: 'advance', id: r.id, staff_email: r.staff_email, status: r.status, ts: r.requested_at, review_note: r.review_note, reason: r.reason, informed_supervisor: null, date_from: null, date_to: null, half: null, file_path: null, amount: r.amount, credit_by: r.credit_by, proof_deadline: null, record_as: null }));
+    ((em.data ?? []) as EmRow[]).forEach((r) => rows.push({ kind: 'emergency', id: r.id, staff_email: r.staff_email, status: r.status, ts: r.created_at, review_note: null, reason: r.reason, informed_supervisor: r.informed_supervisor, date_from: r.absent_date, date_to: r.absent_date, half: null, file_path: r.file_path, amount: null, credit_by: null, proof_deadline: r.proof_deadline, record_as: r.record_as }));
     setReqs(rows);
     const m = new Map<string, string>();
     ((s.data ?? []) as Array<{ email: string; name: string | null }>).forEach((x) => m.set(x.email.toLowerCase(), x.name ?? x.email));
@@ -171,6 +174,8 @@ export default function RequestsPage() {
         rows.push({ key: `mc:${r.id}`, staff: nm(r.staff_email), kind: 'MC certificate', day: dr(r.date_from, r.date_to), status: r.status, deadline: r.proof_deadline });
       } else if (r.kind === 'offday' && r.status === 'awaiting_proof' && !r.file_path) {
         rows.push({ key: `off:${r.id}`, staff: nm(r.staff_email), kind: 'Off-day proof', day: dr(r.date_from, r.date_to), status: r.status, deadline: r.proof_deadline });
+      } else if (r.kind === 'emergency' && r.status === 'awaiting_proof' && !r.file_path) {
+        rows.push({ key: `em:${r.id}`, staff: nm(r.staff_email), kind: r.record_as === 'MC' ? 'MC certificate' : 'Emergency proof', day: dr(r.date_from, r.date_to), status: r.status, deadline: r.proof_deadline });
       }
     });
     docReqs.forEach((d) => rows.push({ key: `doc:${d.id}`, staff: nm(d.staff_email), kind: d.label ? `${d.label} document` : 'Document', day: fmtD(d.day), status: 'requested', deadline: null }));
@@ -244,13 +249,15 @@ export default function RequestsPage() {
     const deadline = proofOpt === '3' ? plus(3) : proofOpt === '7' ? plus(7) : proofOpt === '25' ? by25() : proofDate;
     if (!deadline) { toast.error('Pick a deadline date.'); return; }
     setBusy(r.id);
-    const { error } = await supabase.rpc('leave_need_proof', { p_type: r.kind, p_id: r.id, p_deadline: deadline });
+    const { error } = r.kind === 'emergency'
+      ? await supabase.rpc('emergency_need_proof', { p_id: r.id, p_as: picks[r.id] || 'OFFDAY', p_deadline: deadline })
+      : await supabase.rpc('leave_need_proof', { p_type: r.kind, p_id: r.id, p_deadline: deadline });
     setBusy(null);
     if (error) { toast.error(error.message); return; }
     setProofFor(null);
     await load();
     toast.success('Marked — staff asked to upload proof.');
-  }, [proofOpt, proofDate, load, toast]);
+  }, [proofOpt, proofDate, picks, load, toast]);
 
   // Approve an off-day / MC request AS the chosen "Record as" kind. Called from the drawer;
   // the over-quota pay-anyway choice and optional note are passed in (no popups).
@@ -274,16 +281,17 @@ export default function RequestsPage() {
   // Fresh off-day/MC approve goes through approve_leave_as_kind (honours the "Record as" kind);
   // half-day/advance approve and any awaiting-proof approve use the plain approve_* path.
   const confirmApprove = useCallback((r: Req, payAnyway: boolean) => {
+    if (r.kind === 'emergency') { recordRef.current?.(r, true, r.record_as || 'OFFDAY'); return; }
     if (isFresh(r) && (r.kind === 'offday' || r.kind === 'mc')) approveAs(r, payAnyway, actNote);
     else decide(r, true, actNote, payAnyway);
   }, [approveAs, decide, actNote]);
 
   // Emergency absence: record what the day counts as (optionally set attendance + pay), then mark handled.
-  const record = useCallback(async (r: Req, alsoSetDay: boolean) => {
+  const record = useCallback(async (r: Req, alsoSetDay: boolean, asStatus?: string) => {
     setBusy(r.id);
     try {
       if (alsoSetDay && r.date_from) {
-        const status = picks[r.id] || 'OFFDAY';
+        const status = asStatus || picks[r.id] || 'OFFDAY';
         const { error: e1 } = await supabase.rpc('set_day_status', { p_email: r.staff_email, p_day: r.date_from, p_status: status, p_note: r.reason });
         if (e1) throw e1;
         await supabase.rpc('attendance_v2_recompute', { p_from: r.date_from, p_to: r.date_from });
@@ -292,14 +300,16 @@ export default function RequestsPage() {
         .update({ status: 'handled', handled_by: me || null, handled_at: new Date().toISOString() })
         .eq('id', r.id);
       if (e2) throw e2;
+      setActId(null); setActMode(null); setActNote('');
       await load();
-      toast.success('Emergency recorded.');
+      toast.success(asStatus === 'ABSENT' && r.status === 'awaiting_proof' ? 'Declined — the day stays absent.' : 'Emergency recorded.');
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(null);
     }
   }, [picks, me, load, toast]);
+  recordRef.current = record;
 
   if (authed === null || isAdmin === null) return <div className="text-sm text-ink-3">Checking…</div>;
   if (!authed) return <div className="text-sm text-ink-2">Please sign in.</div>;
@@ -315,7 +325,7 @@ export default function RequestsPage() {
               <li key={o.key} className="flex items-center justify-between gap-2 rounded-md bg-card px-2.5 py-1.5">
                 <div className="min-w-0">
                   <div className="truncate text-sm font-medium text-ink">{o.staff}</div>
-                  <div className="text-xs text-ink-3">{o.kind} · {o.day}{o.status === 'approved' ? ' · approved (already paid)' : o.status === 'requested' ? '' : ` · ${o.status}`}</div>
+                  <div className="text-xs text-ink-3">{o.kind} · {o.day}{o.status === 'approved' ? ' · approved (already paid)' : o.status === 'requested' ? '' : ` · ${o.status === 'awaiting_proof' ? 'awaiting proof' : o.status}`}</div>
                 </div>
                 {o.deadline
                   ? <span className="shrink-0 rounded-full bg-bad-soft px-2 py-0.5 text-[11px] font-semibold text-bad">due {fmtD(o.deadline)}</span>
@@ -449,7 +459,7 @@ export default function RequestsPage() {
                         {awaiting && (
                           <>
                             <span className="rounded-full bg-warn-soft px-2 py-0.5 text-[11px] font-medium text-warn">
-                              {r.file_path ? 'Proof uploaded' : 'Awaiting proof'}{r.proof_deadline ? ` · due ${fmtD(r.proof_deadline)}` : ''}
+                              {r.file_path ? 'Proof uploaded' : 'Awaiting proof'}{r.proof_deadline ? ` · due ${fmtD(r.proof_deadline)}` : ''}{r.kind === 'emergency' && r.record_as ? ` · then ${r.record_as === 'MC' ? 'MC' : 'off day'}` : ''}
                             </span>
                             {r.file_path && (
                               <button onClick={() => (actId === r.id && actMode === 'approve' ? closeAct() : openAct(r, 'approve'))} disabled={busy === r.id} className="rounded-lg bg-good px-2.5 py-1 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy === r.id ? '…' : 'Approve'}</button>
@@ -474,6 +484,9 @@ export default function RequestsPage() {
                           {CLASSIFY.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
                         </select>
                         <button onClick={() => record(r, true)} disabled={busy === r.id} className="rounded-lg bg-good px-2.5 py-1 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy === r.id ? '…' : 'Record & handle'}</button>
+                        {((picks[r.id] || 'OFFDAY') === 'OFFDAY' || picks[r.id] === 'MC') && (
+                          <button onClick={() => { setActId(null); setProofOpt('7'); setProofDate(''); setProofFor(proofFor === r.id ? null : r.id); }} disabled={busy === r.id} className="rounded-lg border border-accent/40 bg-accent-weak px-2.5 py-1 text-xs font-semibold text-accent hover:opacity-90 disabled:opacity-50">Needs proof</button>
+                        )}
                         <button onClick={() => record(r, false)} disabled={busy === r.id} className="rounded-lg border border-line px-3 py-1.5 text-sm text-ink-2 hover:bg-ink/5 disabled:opacity-50">Mark handled only</button>
                       </div>
                     )}
@@ -491,12 +504,14 @@ export default function RequestsPage() {
                         )}
                         <button onClick={() => needProof(r)} disabled={busy === r.id} className="rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50">{busy === r.id ? '…' : 'Set deadline'}</button>
                         <button onClick={() => setProofFor(null)} disabled={busy === r.id} className="rounded-lg border border-line px-3 py-1.5 text-sm text-ink-2 hover:bg-ink/5 disabled:opacity-50">Cancel</button>
-                        <span className="w-full text-[11px] text-ink-3">The day stays unpaid until the staff uploads proof and you approve. No upload by the deadline → it stays absent.</span>
+                        <span className="w-full text-[11px] text-ink-3">{r.kind === 'emergency' ? `Records as ${(picks[r.id] || 'OFFDAY') === 'MC' ? 'MC' : 'off day'} only after the staff uploads proof and you approve. Until then the day stays absent (unpaid).` : 'The day stays unpaid until the staff uploads proof and you approve. No upload by the deadline → it stays absent.'}</span>
                       </div>
                     )}
                     {actId === r.id && actMode && (
                       <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-line pt-2">
-                        {actMode === 'reject' && r.kind === 'mc' ? (
+                        {r.kind === 'emergency' ? (
+                          <span className="w-full text-xs text-ink-2">{actMode === 'approve' ? `Proof received — record ${fmtD(r.date_from)} as ${r.record_as === 'MC' ? 'MC (paid sick)' : 'off day (paid leave)'}?` : `Decline — ${fmtD(r.date_from)} stays absent (unpaid).`}</span>
+                        ) : actMode === 'reject' && r.kind === 'mc' ? (
                           <span className="w-full text-xs text-ink-2">Reject this MC request?</span>
                         ) : (actMode === 'approve' && r.status === 'awaiting_proof' && r.kind === 'mc') ? (
                           // approve_mc takes no note on the awaiting-proof path — don't show a field that gets discarded.
@@ -529,7 +544,7 @@ export default function RequestsPage() {
                           )
                         ) : (
                           <>
-                            <button onClick={() => decide(r, false, actNote)} disabled={busy === r.id} className="rounded-lg border border-bad/40 bg-bad-soft px-2.5 py-1 text-xs font-semibold text-bad hover:opacity-90 disabled:opacity-50">{busy === r.id ? '…' : 'Confirm reject'}</button>
+                            <button onClick={() => (r.kind === 'emergency' ? record(r, true, 'ABSENT') : decide(r, false, actNote))} disabled={busy === r.id} className="rounded-lg border border-bad/40 bg-bad-soft px-2.5 py-1 text-xs font-semibold text-bad hover:opacity-90 disabled:opacity-50">{busy === r.id ? '…' : 'Confirm reject'}</button>
                             <button onClick={closeAct} disabled={busy === r.id} className="rounded-lg border border-line px-3 py-1.5 text-sm text-ink-2 hover:bg-ink/5 disabled:opacity-50">Cancel</button>
                           </>
                         )}
